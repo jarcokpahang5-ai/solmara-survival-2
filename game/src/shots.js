@@ -22,7 +22,7 @@ function stageCamp(game, withWolves) {
   game.world.nodes.push(
     { kind: 'tree', x: cx - 74, y: cy + 26, hp: 2, maxHp: 3, sway: 1.2, dead: false },
     { kind: 'berry', x: cx + 40, y: cy - 84, hp: 2, maxHp: 2, sway: 0.4, dead: false },
-    { kind: 'rock', x: cx - 150, y: cy + 66, hp: 3, maxHp: 4, sway: 0, dead: false },
+    { kind: 'rock', x: cx - 150, y: cy + 66, hp: 4, maxHp: 4, sway: 0, dead: false },
     { kind: 'tree', x: cx + 190, y: cy - 96, hp: 3, maxHp: 3, sway: 2.6, dead: false },
   );
   if (withWolves) {

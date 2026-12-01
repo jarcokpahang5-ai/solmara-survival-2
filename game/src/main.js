@@ -205,6 +205,7 @@ function loop(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   handleActions();
   update(dt);
+  if (shot === 'day' || shot === 'night') game.player.swingT = Math.max(game.player.swingT, 0.17); // hold the swing pose for the tableau
   render();
   input.endFrame();
   frames++;
