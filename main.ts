@@ -18,9 +18,24 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTES, INDEX_HTML_MAX_BYTES, type DossierCaps } from './vendor/makefun-game.ts';
+import { createHash } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+// Fail before copying anything when a source the entry depends on is not beside this file: a half-copied
+// output dir is worse than a clear refusal, and the message names exactly what to restore.
+function requireEntrySource(path: string, shown: string): void {
+  if (!existsSync(path)) {
+    console.error(`main.ts: cannot build the entry: ${shown} is missing (looked for ${path})`);
+    process.exit(1);
+  }
+}
+
+requireEntrySource(join(here, 'game'), 'game/ (the static game files)');
+requireEntrySource(join(here, 'game', 'index.html'), 'game/index.html (the page a browser opens)');
+requireEntrySource(join(here, 'screenshots'), 'screenshots/ (the PNG or JPEG screenshots)');
 
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
@@ -49,6 +64,84 @@ try {
   // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
   console.error(refusalReport(out, 'game', caps, err));
   process.exitCode = 1;
+}
+
+// With the dossier accepted, record the manifest and say plainly what was handed in. On a refusal
+// the report above already explains why, and a manifest for an entry that was not handed in would lie.
+if (process.exitCode !== 1) {
+  const built = writeEntryManifest(out);
+  const totalFiles = built.gameFiles.length + built.shotFiles.length;
+  const totalBytes = sumBytes(built.gameFiles) + sumBytes(built.shotFiles);
+  console.log(`build summary for ${built.title}:`);
+  console.log(`  copied ${totalFiles} files (${totalBytes.toLocaleString('en-US')} bytes) into ${out}`);
+  console.log(`  dossier.json written (${built.dossierBytes.toLocaleString('en-US')} bytes)`);
+  console.log('  entry-manifest.json written (file inventory with sha256 hashes)');
+}
+
+// ---- entry manifest: an extra handover record of my own, written beside dossier.json ----
+
+interface ManifestFile {
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
+function sumBytes(files: ManifestFile[]): number {
+  return files.reduce((sum, f) => sum + f.bytes, 0);
+}
+
+/**
+ * One copied tree as a sorted inventory: every plain file under `rootDir`, named with its `prefix`
+ * (so paths read as they sit in the output dir, e.g. `game/src/main.js`), with its byte size and the
+ * sha256 of its contents. Directories are visited in name order so two runs over the same files
+ * produce the same manifest.
+ */
+function inventoryTree(rootDir: string, prefix: string): ManifestFile[] {
+  const files: ManifestFile[] = [];
+  const walk = (rel: string): void => {
+    const entries = readdirSync(rel === '' ? rootDir : join(rootDir, rel), { withFileTypes: true })
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const childRel = rel === '' ? entry.name : `${rel}/${entry.name}`;
+      if (entry.isDirectory()) walk(childRel);
+      else if (entry.isFile()) {
+        const data = readFileSync(join(rootDir, childRel));
+        files.push({ path: `${prefix}/${childRel}`, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex') });
+      }
+    }
+  };
+  walk('');
+  return files;
+}
+
+/** The game's display title, read from the copied page itself so the manifest names what was actually handed in. */
+function copiedGameTitle(outDir: string): string {
+  const html = readFileSync(join(outDir, 'game', 'index.html'), 'utf8');
+  const match = html.match(/<title>([^<]+)<\/title>/);
+  return match ? match[1]!.trim() : 'untitled entry';
+}
+
+/**
+ * Write entry-manifest.json into the output dir: the game title, the full inventory of the copied
+ * game/ and screenshots/ trees, and the dossier's own hash. The generated_at stamp is the newest
+ * mtime among the copied files — derived from the entry itself, never the wall clock — so rebuilding
+ * an unchanged entry reproduces the same manifest byte for byte.
+ */
+function writeEntryManifest(outDir: string): { title: string; gameFiles: ManifestFile[]; shotFiles: ManifestFile[]; dossierBytes: number } {
+  const gameFiles = inventoryTree(join(outDir, 'game'), 'game');
+  const shotFiles = inventoryTree(join(outDir, 'screenshots'), 'screenshots');
+  const dossier = readFileSync(join(outDir, 'dossier.json'));
+  let latest = 0;
+  for (const f of [...gameFiles, ...shotFiles]) latest = Math.max(latest, statSync(join(outDir, f.path)).mtimeMs);
+  const manifest = {
+    entry: copiedGameTitle(outDir),
+    generated_at: new Date(latest).toISOString(),
+    generated_from_dossier_sha256: createHash('sha256').update(dossier).digest('hex'),
+    game: { file_count: gameFiles.length, total_bytes: sumBytes(gameFiles), files: gameFiles },
+    screenshots: { file_count: shotFiles.length, total_bytes: sumBytes(shotFiles), files: shotFiles },
+  };
+  writeFileSync(join(outDir, 'entry-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  return { title: manifest.entry, gameFiles, shotFiles, dossierBytes: dossier.length };
 }
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
